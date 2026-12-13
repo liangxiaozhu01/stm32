@@ -1,0 +1,426 @@
+#include "OLED.h"
+
+/* 引脚定义: PB8 -> SCL, PB9 -> SDA (直接操作寄存器提升刷屏帧率) */
+#define OLED_SCL_H()	(GPIOB->BSRR = GPIO_Pin_8)
+#define OLED_SCL_L()	(GPIOB->BRR  = GPIO_Pin_8)
+#define OLED_SDA_H()	(GPIOB->BSRR = GPIO_Pin_9)
+#define OLED_SDA_L()	(GPIOB->BRR  = GPIO_Pin_9)
+
+/* 128x64 显存缓冲区 (8页 x 128列 = 1024字节) */
+static uint8_t OLED_GRAM[8][128];
+
+/* 紧凑 5x7 ASCII 字模库 (' ' ~ '~')，用于游戏 HUD 和顶部提示文字 */
+static const uint8_t Font5x7[][5] = {
+	{0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+	{0x00,0x00,0x5F,0x00,0x00}, /* '!' */
+	{0x00,0x07,0x00,0x07,0x00}, /* '"' */
+	{0x14,0x7F,0x14,0x7F,0x14}, /* '#' */
+	{0x24,0x2A,0x7F,0x2A,0x12}, /* '$' */
+	{0x23,0x13,0x08,0x64,0x62}, /* '%' */
+	{0x36,0x49,0x55,0x22,0x50}, /* '&' */
+	{0x00,0x05,0x03,0x00,0x00}, /* ''' */
+	{0x00,0x1C,0x22,0x41,0x00}, /* '(' */
+	{0x00,0x41,0x22,0x1C,0x00}, /* ')' */
+	{0x14,0x08,0x3E,0x08,0x14}, /* '*' */
+	{0x08,0x08,0x3E,0x08,0x08}, /* '+' */
+	{0x00,0x50,0x30,0x00,0x00}, /* ',' */
+	{0x08,0x08,0x08,0x08,0x08}, /* '-' */
+	{0x00,0x60,0x60,0x00,0x00}, /* '.' */
+	{0x20,0x10,0x08,0x04,0x02}, /* '/' */
+	{0x3E,0x51,0x49,0x45,0x3E}, /* '0' */
+	{0x00,0x42,0x7F,0x40,0x00}, /* '1' */
+	{0x42,0x61,0x51,0x49,0x46}, /* '2' */
+	{0x21,0x41,0x45,0x4B,0x31}, /* '3' */
+	{0x18,0x14,0x12,0x7F,0x10}, /* '4' */
+	{0x27,0x45,0x45,0x45,0x39}, /* '5' */
+	{0x3C,0x4A,0x49,0x49,0x30}, /* '6' */
+	{0x01,0x71,0x09,0x05,0x03}, /* '7' */
+	{0x36,0x49,0x49,0x49,0x36}, /* '8' */
+	{0x06,0x49,0x49,0x29,0x1E}, /* '9' */
+	{0x00,0x36,0x36,0x00,0x00}, /* ':' */
+	{0x00,0x56,0x36,0x00,0x00}, /* ';' */
+	{0x08,0x14,0x22,0x41,0x00}, /* '<' */
+	{0x14,0x14,0x14,0x14,0x14}, /* '=' */
+	{0x00,0x41,0x22,0x14,0x08}, /* '>' */
+	{0x02,0x01,0x51,0x09,0x06}, /* '?' */
+	{0x32,0x49,0x79,0x41,0x3E}, /* '@' */
+	{0x7E,0x11,0x11,0x11,0x7E}, /* 'A' */
+	{0x7F,0x49,0x49,0x49,0x36}, /* 'B' */
+	{0x3E,0x41,0x41,0x41,0x22}, /* 'C' */
+	{0x7F,0x41,0x41,0x22,0x1C}, /* 'D' */
+	{0x7F,0x49,0x49,0x49,0x41}, /* 'E' */
+	{0x7F,0x09,0x09,0x09,0x01}, /* 'F' */
+	{0x3E,0x41,0x49,0x49,0x7A}, /* 'G' */
+	{0x7F,0x08,0x08,0x08,0x7F}, /* 'H' */
+	{0x00,0x41,0x7F,0x41,0x00}, /* 'I' */
+	{0x20,0x40,0x41,0x3F,0x01}, /* 'J' */
+	{0x7F,0x08,0x14,0x22,0x41}, /* 'K' */
+	{0x7F,0x40,0x40,0x40,0x40}, /* 'L' */
+	{0x7F,0x02,0x0C,0x02,0x7F}, /* 'M' */
+	{0x7F,0x04,0x08,0x10,0x7F}, /* 'N' */
+	{0x3E,0x41,0x41,0x41,0x3E}, /* 'O' */
+	{0x7F,0x09,0x09,0x09,0x06}, /* 'P' */
+	{0x3E,0x41,0x51,0x21,0x5E}, /* 'Q' */
+	{0x7F,0x09,0x19,0x29,0x46}, /* 'R' */
+	{0x46,0x49,0x49,0x49,0x31}, /* 'S' */
+	{0x01,0x01,0x7F,0x01,0x01}, /* 'T' */
+	{0x3F,0x40,0x40,0x40,0x3F}, /* 'U' */
+	{0x1F,0x20,0x40,0x20,0x1F}, /* 'V' */
+	{0x3F,0x40,0x38,0x40,0x3F}, /* 'W' */
+	{0x63,0x14,0x08,0x14,0x63}, /* 'X' */
+	{0x07,0x08,0x70,0x08,0x07}, /* 'Y' */
+	{0x61,0x51,0x49,0x45,0x43}, /* 'Z' */
+	{0x00,0x7F,0x41,0x41,0x00}, /* '[' */
+	{0x02,0x04,0x08,0x10,0x20}, /* '\' */
+	{0x00,0x41,0x41,0x7F,0x00}, /* ']' */
+	{0x04,0x02,0x01,0x02,0x04}, /* '^' */
+	{0x40,0x40,0x40,0x40,0x40}, /* '_' */
+	{0x00,0x01,0x02,0x04,0x00}, /* '`' */
+	{0x20,0x54,0x54,0x54,0x78}, /* 'a' */
+	{0x7F,0x48,0x44,0x44,0x38}, /* 'b' */
+	{0x38,0x44,0x44,0x44,0x20}, /* 'c' */
+	{0x38,0x44,0x44,0x48,0x7F}, /* 'd' */
+	{0x38,0x54,0x54,0x54,0x18}, /* 'e' */
+	{0x08,0x7E,0x09,0x01,0x02}, /* 'f' */
+	{0x0C,0x52,0x52,0x52,0x3E}, /* 'g' */
+	{0x7F,0x08,0x04,0x04,0x78}, /* 'h' */
+	{0x00,0x44,0x7D,0x40,0x00}, /* 'i' */
+	{0x20,0x40,0x44,0x3D,0x00}, /* 'j' */
+	{0x7F,0x10,0x28,0x44,0x00}, /* 'k' */
+	{0x00,0x41,0x7F,0x40,0x00}, /* 'l' */
+	{0x7C,0x04,0x18,0x04,0x78}, /* 'm' */
+	{0x7C,0x08,0x04,0x04,0x78}, /* 'n' */
+	{0x38,0x44,0x44,0x44,0x38}, /* 'o' */
+	{0x7C,0x14,0x14,0x14,0x08}, /* 'p' */
+	{0x08,0x14,0x14,0x18,0x7C}, /* 'q' */
+	{0x7C,0x08,0x04,0x04,0x08}, /* 'r' */
+	{0x48,0x54,0x54,0x54,0x20}, /* 's' */
+	{0x04,0x3F,0x44,0x40,0x20}, /* 't' */
+	{0x3C,0x40,0x40,0x20,0x7C}, /* 'u' */
+	{0x1C,0x20,0x40,0x20,0x1C}, /* 'v' */
+	{0x3C,0x40,0x30,0x40,0x3C}, /* 'w' */
+	{0x44,0x28,0x10,0x28,0x44}, /* 'x' */
+	{0x0C,0x50,0x50,0x50,0x3C}, /* 'y' */
+	{0x44,0x64,0x54,0x4C,0x44}  /* 'z' */
+};
+
+static void OLED_I2C_Delay(void)
+{
+	volatile uint8_t t = 4;
+	while (t--);
+}
+
+static void OLED_I2C_Init(void)
+{
+	GPIO_InitTypeDef GPIO_InitStructure;
+	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
+
+	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_OD;
+	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_8 | GPIO_Pin_9;
+	GPIO_Init(GPIOB, &GPIO_InitStructure);
+
+	OLED_SCL_H();
+	OLED_SDA_H();
+}
+
+static void OLED_I2C_Start(void)
+{
+	OLED_SDA_H();
+	OLED_SCL_H();
+	OLED_I2C_Delay();
+	OLED_SDA_L();
+	OLED_I2C_Delay();
+	OLED_SCL_L();
+}
+
+static void OLED_I2C_Stop(void)
+{
+	OLED_SDA_L();
+	OLED_SCL_H();
+	OLED_I2C_Delay();
+	OLED_SDA_H();
+	OLED_I2C_Delay();
+}
+
+static void OLED_I2C_SendByte(uint8_t Byte)
+{
+	uint8_t i;
+	for (i = 0; i < 8; i++)
+	{
+		if (Byte & 0x80)
+		{
+			OLED_SDA_H();
+		}
+		else
+		{
+			OLED_SDA_L();
+		}
+		Byte <<= 1;
+		OLED_I2C_Delay();
+		OLED_SCL_H();
+		OLED_I2C_Delay();
+		OLED_SCL_L();
+	}
+	/* 忽略应答位 */
+	OLED_SDA_H();
+	OLED_I2C_Delay();
+	OLED_SCL_H();
+	OLED_I2C_Delay();
+	OLED_SCL_L();
+}
+
+static void OLED_WriteCommand(uint8_t Command)
+{
+	OLED_I2C_Start();
+	OLED_I2C_SendByte(0x78);
+	OLED_I2C_SendByte(0x00);
+	OLED_I2C_SendByte(Command);
+	OLED_I2C_Stop();
+}
+
+void OLED_ClearBuf(void)
+{
+	uint8_t p, x;
+	for (p = 0; p < 8; p++)
+	{
+		for (x = 0; x < 128; x++)
+		{
+			OLED_GRAM[p][x] = 0x00;
+		}
+	}
+}
+
+/* 整页连续突发写入，将 128x64 显存快速刷新到 OLED */
+void OLED_Update(void)
+{
+	uint8_t p, x;
+	for (p = 0; p < 8; p++)
+	{
+		OLED_WriteCommand(0xB0 | p);
+		OLED_WriteCommand(0x00);
+		OLED_WriteCommand(0x10);
+
+		OLED_I2C_Start();
+		OLED_I2C_SendByte(0x78);
+		OLED_I2C_SendByte(0x40);
+		for (x = 0; x < 128; x++)
+		{
+			OLED_I2C_SendByte(OLED_GRAM[p][x]);
+		}
+		OLED_I2C_Stop();
+	}
+}
+
+void OLED_Clear(void)
+{
+	OLED_ClearBuf();
+	OLED_Update();
+}
+
+void OLED_DrawPixel(int16_t x, int16_t y, uint8_t color)
+{
+	if (x < 0 || x >= 128 || y < 0 || y >= 64)
+	{
+		return;
+	}
+	if (color)
+	{
+		OLED_GRAM[y >> 3][x] |= (1 << (y & 7));
+	}
+	else
+	{
+		OLED_GRAM[y >> 3][x] &= ~(1 << (y & 7));
+	}
+}
+
+void OLED_DrawVLine(int16_t x, int16_t y0, int16_t y1, uint8_t color)
+{
+	int16_t y;
+	if (x < 0 || x >= 128)
+	{
+		return;
+	}
+	if (y0 > y1)
+	{
+		y = y0;
+		y0 = y1;
+		y1 = y;
+	}
+	if (y0 < 0) y0 = 0;
+	if (y1 > 63) y1 = 63;
+	for (y = y0; y <= y1; y++)
+	{
+		OLED_DrawPixel(x, y, color);
+	}
+}
+
+/*
+ * 按距离灰度绘制垂直墙体列 (抖动纹理，营造单色屏 3D 纵深感)
+ * shade: 0=最亮(实心带边框), 1=中亮(棋盘格), 2=较暗(稀疏点), 3=极远(细线)
+ */
+void OLED_DrawVLinePattern(int16_t x, int16_t y0, int16_t y1, uint8_t shade)
+{
+	int16_t y;
+	uint8_t on;
+	if (x < 0 || x >= 128)
+	{
+		return;
+	}
+	if (y0 < 0) y0 = 0;
+	if (y1 > 63) y1 = 63;
+	for (y = y0; y <= y1; y++)
+	{
+		if (y == y0 || y == y1)
+		{
+			on = 1;		/* 墙体上下边缘高亮，立体感更强 */
+		}
+		else if (shade == 0)
+		{
+			on = 1;
+		}
+		else if (shade == 1)
+		{
+			on = ((x + y) & 1) ? 1 : 0;
+		}
+		else if (shade == 2)
+		{
+			on = (((x & 1) == 0) && ((y & 1) == 0)) ? 1 : 0;
+		}
+		else
+		{
+			on = (((x & 3) == 0) && ((y & 3) == 0)) ? 1 : 0;
+		}
+		OLED_DrawPixel(x, y, on);
+	}
+}
+
+void OLED_DrawHLine(int16_t x0, int16_t x1, int16_t y, uint8_t color)
+{
+	int16_t x;
+	if (y < 0 || y >= 64)
+	{
+		return;
+	}
+	if (x0 > x1)
+	{
+		x = x0;
+		x0 = x1;
+		x1 = x;
+	}
+	if (x0 < 0) x0 = 0;
+	if (x1 > 127) x1 = 127;
+	for (x = x0; x <= x1; x++)
+	{
+		OLED_DrawPixel(x, y, color);
+	}
+}
+
+void OLED_DrawRect(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t color)
+{
+	OLED_DrawHLine(x, x + w - 1, y, color);
+	OLED_DrawHLine(x, x + w - 1, y + h - 1, color);
+	OLED_DrawVLine(x, y, y + h - 1, color);
+	OLED_DrawVLine(x + w - 1, y, y + h - 1, color);
+}
+
+void OLED_FillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t color)
+{
+	int16_t i;
+	for (i = 0; i < w; i++)
+	{
+		OLED_DrawVLine(x + i, y, y + h - 1, color);
+	}
+}
+
+void OLED_DrawChar5x7(int16_t x, int16_t y, char ch, uint8_t color)
+{
+	uint8_t col, row;
+	uint8_t line;
+	if (ch < ' ' || ch > 'z')
+	{
+		ch = ' ';
+	}
+	for (col = 0; col < 5; col++)
+	{
+		line = Font5x7[ch - ' '][col];
+		for (row = 0; row < 7; row++)
+		{
+			if (line & (1 << row))
+			{
+				OLED_DrawPixel(x + col, y + row, color);
+			}
+		}
+	}
+}
+
+void OLED_DrawString5x7(int16_t x, int16_t y, const char *str, uint8_t color)
+{
+	while (*str)
+	{
+		OLED_DrawChar5x7(x, y, *str, color);
+		x += 6;
+		str++;
+	}
+}
+
+void OLED_DrawNum5x7(int16_t x, int16_t y, uint32_t num, uint8_t len, uint8_t color)
+{
+	int8_t i;
+	for (i = len - 1; i >= 0; i--)
+	{
+		OLED_DrawChar5x7(x + i * 6, y, (char)('0' + (num % 10)), color);
+		num /= 10;
+	}
+}
+
+void OLED_SetRotate180(uint8_t enable)
+{
+	if (enable)
+	{
+		OLED_WriteCommand(0xA0);	/* 左右翻转 (与 0xC0 组合实现硬件 180 度旋转) */
+		OLED_WriteCommand(0xC0);	/* 上下翻转 */
+	}
+	else
+	{
+		OLED_WriteCommand(0xA1);	/* 左右正常 (0 度) */
+		OLED_WriteCommand(0xC8);	/* 上下正常 */
+	}
+}
+
+void OLED_Init(void)
+{
+	uint32_t i, j;
+
+	for (i = 0; i < 1000; i++)
+	{
+		for (j = 0; j < 1000; j++);
+	}
+
+	OLED_I2C_Init();
+
+	OLED_WriteCommand(0xAE);	/* 关闭显示 */
+	OLED_WriteCommand(0xD5);	/* 设置显示时钟分频比/振荡器频率: 最高主频(0xF) + 1分频(0x0)，大幅提高刷新率抑制相机频闪 */
+	OLED_WriteCommand(0xF0);
+	OLED_WriteCommand(0xA8);	/* 设置多路复用率 */
+	OLED_WriteCommand(0x3F);
+	OLED_WriteCommand(0xD3);	/* 设置显示偏移 */
+	OLED_WriteCommand(0x00);
+	OLED_WriteCommand(0x40);	/* 设置显示开始行 */
+	OLED_SetRotate180(1);		/* 默认 180 度旋转 */
+	OLED_WriteCommand(0xDA);	/* 设置COM引脚硬件配置 */
+	OLED_WriteCommand(0x12);
+	OLED_WriteCommand(0x81);	/* 设置对比度 */
+	OLED_WriteCommand(0xCF);
+	OLED_WriteCommand(0xD9);	/* 缩短预充电周期 (Phase1=2, Phase2=2)，进一步拉高面板扫描刷新率至 ~160Hz+ */
+	OLED_WriteCommand(0x22);
+	OLED_WriteCommand(0xDB);	/* 设置VCOMH */
+	OLED_WriteCommand(0x30);
+	OLED_WriteCommand(0xA4);	/* 全局显示开启 */
+	OLED_WriteCommand(0xA6);	/* 正常显示 */
+	OLED_WriteCommand(0x8D);	/* 开启充电泵 */
+	OLED_WriteCommand(0x14);
+	OLED_WriteCommand(0xAF);	/* 开启显示 */
+
+	OLED_Clear();
+}
